@@ -1,10 +1,11 @@
+
 services:
   - type: web
     name: darkknes
     runtime: node
     plan: free
     region: frankfurt
-    buildCommand: npm ci && (npm run deploy || echo 'registro de comandos omitido')
+    buildCommand: npm install && (node src/deploy-commands.js || echo 'registro omitido')
     startCommand: node src/index.js
     healthCheckPath: /health
     envVars:
@@ -13,7 +14,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: DATA_DIR
-        value: /data
+        value: ./data
       - key: DISCORD_TOKEN
         sync: false
       - key: CLIENT_ID
@@ -28,7 +29,3 @@ services:
         sync: false
       - key: OWNER_IDS
         sync: false
-    disk:
-      name: datos
-      mountPath: /data
-      sizeGB: 1
