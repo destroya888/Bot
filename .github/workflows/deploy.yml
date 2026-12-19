@@ -3,41 +3,78 @@ name: deploy
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
 
 jobs:
-  deploy:
+  verificar:
+    name: Verificar
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
 
-      - name: Comprobar secrets
+      - name: Comprobar secrets obligatorios
         env:
-          TOKEN: ${{ secrets.DISCORD_TOKEN }}
-          CLIENT: ${{ secrets.CLIENT_ID }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
         run: |
-          test -n "$TOKEN" || { echo "falta DISCORD_TOKEN"; exit 1; }
-          test -n "$CLIENT" || { echo "falta CLIENT_ID"; exit 1; }
+          estado=0
+          for nombre in DISCORD_TOKEN CLIENT_ID; do
+            eval "valor=\$$nombre"
+            if [ -z "${valor//[[:space:]]/}" ]; then
+              echo "::error::Falta el secret $nombre (Settings > Secrets and variables > Actions)"
+              estado=1
+            fi
+          done
+          exit $estado
 
       - name: Instalar dependencias
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            echo "sin lockfile, usando npm install"
-            npm install
-          fi
+        run: npm ci
 
-      - name: Auditar producción
-        run: npm audit --omit=dev || true
+      - name: Auditar dependencias de produccion
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Comprobar sintaxis
+        run: |
+          fallos=0
+          while IFS= read -r archivo; do
+            node --check "$archivo" || fallos=1
+          done < <(git ls-files '*.js')
+          exit $fallos
+
+  desplegar:
+    name: Desplegar
+    needs: verificar
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
 
       - name: Registrar comandos
         env:
@@ -50,4 +87,13 @@ jobs:
         env:
           HOOK: ${{ secrets.FADEHOST_DEPLOY_HOOK }}
         run: |
-          if [ -n "$HOOK" ]; then curl -fsS -X POST "$HOOK"; else echo "sin hook configurado"; fi
+          if [ -z "$HOOK" ]; then
+            echo "::warning::Sin FADEHOST_DEPLOY_HOOK configurado, no se relanza el contenedor"
+            exit 0
+          fi
+          codigo=$(curl -sS -o /tmp/hook.txt -w '%{http_code}' -X POST --max-time 30 --retry 2 --retry-delay 5 "$HOOK")
+          cat /tmp/hook.txt
+          if [ "$codigo" -ge 300 ]; then
+            echo "::error::El hook de FadeHost respondio $codigo"
+            exit 1
+          fi
