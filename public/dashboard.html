@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Darkknes · Panel</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/components.css">
+</head>
+<body>
+<div class="texture"></div>
+
+<header class="topbar">
+  <span class="brand">Darkknes</span>
+  <span class="row" data-user style="align-items:center;gap:8px;flex:0 0 auto;font-size:12px"></span>
+</header>
+
+<main class="sheet">
+  <label>Servidor</label>
+  <select id="guildPicker"></select>
+
+  <section data-page="config">
+    <h2 class="section-title">Ajustes</h2>
+    <div class="panel">
+      <label>Prefijo</label><input id="prefix" maxlength="4">
+      <label>Canal de bienvenidas</label><select id="welcomeChannel"></select>
+      <label>Canal de salidas</label><select id="leaveChannel"></select>
+      <label>Texto junto a la bienvenida ({user})</label><textarea id="welcomeText"></textarea>
+      <label>Texto junto a la salida</label><textarea id="leaveText"></textarea>
+      <label>Canal de logs</label><select id="logChannel"></select>
+      <label class="row" style="align-items:center;margin-top:14px">
+        <span style="flex:1">Anti-raid</span>
+        <input id="antiraid" type="checkbox" style="width:auto;flex:0 0 auto">
+      </label>
+      <button class="btn primary glow" id="saveCfg" style="margin-top:14px;width:100%">Guardar</button>
+    </div>
+  </section>
+
+  <section data-page="cards" class="hide">
+    <h2 class="section-title">Tarjetas</h2>
+    <div class="panel">
+      <canvas id="stage"></canvas>
+      <label>Imagen o GIF de fondo</label><input id="file" type="file" accept="image/*">
+      <label>Texto</label><input id="text" value="bienvenido {nickname}">
+      <div class="row">
+        <div><label>Letra</label>
+          <select id="font">
+            <option>Inter</option><option>Space Grotesk</option><option>Georgia</option>
+            <option>Courier New</option><option>Impact</option><option>Trebuchet MS</option>
+          </select></div>
+        <div><label>Tamaño</label><input id="size" type="range" min="16" max="120" value="52"></div>
+        <div><label>Color</label><input id="color" type="color" value="#ffffff"></div>
+      </div>
+      <div class="row">
+        <div><label>Alinear</label>
+          <select id="align"><option value="center">Centro</option><option value="left">Izquierda</option><option value="right">Derecha</option></select></div>
+        <div><label>Altura</label><input id="y" type="range" min="10" max="90" value="50"></div>
+        <div><label>Opacidad fondo</label><input id="overlay" type="range" min="0" max="80" value="35"></div>
+      </div>
+      <div class="row">
+        <div><label>Nombre</label><input id="name" placeholder="Bienvenida neón"></div>
+        <div><label>Tipo</label><select id="type"><option value="welcome">Bienvenida</option><option value="leave">Salida</option></select></div>
+      </div>
+      <label>Canal de prueba</label><select id="testChannel"></select>
+      <button class="btn primary glow" id="save" style="width:100%;margin-top:12px">Guardar y asignar</button>
+    </div>
+    <div id="cards" class="list"></div>
+  </section>
+
+  <section data-page="mod" class="hide">
+    <h2 class="section-title">Moderación</h2>
+    <div class="panel">
+      <label>ID del usuario</label><input id="targetId" placeholder="123456789012345678">
+      <label>Motivo</label><input id="reason">
+      <label>Minutos de mute</label><input id="minutes" type="number" value="10" min="1">
+      <div class="row" style="margin-top:12px">
+        <button class="btn danger glow" id="banBtn">Ban</button>
+        <button class="btn ghost" id="unbanBtn">Unban</button>
+        <button class="btn ghost" id="kickBtn">Kick</button>
+        <button class="btn ghost" id="muteBtn">Mute</button>
+        <button class="btn ghost" id="unmuteBtn">Unmute</button>
+      </div>
+    </div>
+    <div class="panel">
+      <label>Canal</label><select id="purgeChannel"></select>
+      <label>Cantidad</label><input id="amount" type="number" value="10" min="1" max="100">
+      <div class="row" style="margin-top:12px">
+        <button class="btn glow" id="purgeBtn">Purge</button>
+        <button class="btn ghost" id="lockBtn">Lock</button>
+        <button class="btn ghost" id="unlockBtn">Unlock</button>
+      </div>
+      <label style="margin-top:12px">Canal de lock</label><select id="lockChannel"></select>
+    </div>
+  </section>
+
+  <section data-page="logs" class="hide">
+    <h2 class="section-title">Logs</h2>
+    <div class="panel">
+      <input id="logSearch" placeholder="Buscar usuario, objetivo o detalle...">
+      <div id="logTypes" class="row" style="margin-top:10px"></div>
+    </div>
+    <div id="logList" class="list"></div>
+  </section>
+
+  <section data-page="tickets" class="hide">
+    <h2 class="section-title">Tickets</h2>
+    <div class="panel">
+      <label>Canal del panel</label><select id="panelChannel"></select>
+      <label>Título</label><input id="panelTitle" value="Soporte">
+      <label>Descripción (inglés arriba, español abajo)</label>
+      <textarea id="panelDesc">Open a ticket with the button below.
+Abre un ticket con el botón de abajo.</textarea>
+      <label>Color</label><input id="panelColor" type="color" value="#a855f7">
+      <label>Imagen (URL)</label><input id="panelImage" placeholder="https://...">
+      <label>Botones</label>
+      <div id="btnList" class="list"></div>
+      <div class="row" style="margin-top:10px">
+        <div><label>Texto</label><input id="btnLabel" placeholder="Comprar"></div>
+        <div><label>Nombre base</label><input id="btnBase" placeholder="Shop"></div>
+        <div><label>Emoji</label><input id="btnEmoji" placeholder="🛒"></div>
+        <div><label>Estilo</label>
+          <select id="btnStyle"><option>Primary</option><option>Secondary</option><option>Success</option><option>Danger</option></select></div>
+      </div>
+      <label>Mensaje dentro del ticket</label><textarea id="btnWelcome"></textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn ghost" id="addBtn">Añadir botón</button>
+        <button class="btn primary glow" id="publish">Publicar panel</button>
+      </div>
+    </div>
+    <div id="ticketList" class="list"></div>
+  </section>
+
+  <section data-page="backup" class="hide">
+    <h2 class="section-title">Backup</h2>
+    <div class="panel">
+      <div id="backupInfo"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn glow" id="backupNow">Crear backup</button>
+        <button class="btn danger glow" id="restoreNow">Restaurar</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav class="nav">
+  <a data-tab="config" class="on"><i>⚙️</i>Ajustes</a>
+  <a data-tab="cards"><i>🖼️</i>Tarjetas</a>
+  <a data-tab="mod"><i>🛡️</i>Mod</a>
+  <a data-tab="logs"><i>📜</i>Logs</a>
+  <a data-tab="tickets"><i>🎫</i>Tickets</a>
+</nav>
+
+<script type="module" src="/js/app.js"></script>
+<script type="module" src="/js/moderation.js"></script>
+</body>
+</html>
