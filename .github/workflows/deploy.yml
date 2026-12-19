@@ -1,26 +1,53 @@
 name: deploy
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-      - run: npm ci
+
+      - name: Comprobar secrets
+        env:
+          TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          CLIENT: ${{ secrets.CLIENT_ID }}
+        run: |
+          test -n "$TOKEN" || { echo "falta DISCORD_TOKEN"; exit 1; }
+          test -n "$CLIENT" || { echo "falta CLIENT_ID"; exit 1; }
+
+      - name: Instalar dependencias
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "sin lockfile, usando npm install"
+            npm install
+          fi
+
+      - name: Auditar producción
+        run: npm audit --omit=dev || true
+
       - name: Registrar comandos
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          GUILD_ID: ${{ secrets.GUILD_ID }}
         run: npm run deploy
+
       - name: Disparar deploy en FadeHost
         env:
           HOOK: ${{ secrets.FADEHOST_DEPLOY_HOOK }}
         run: |
-          if [ -n "$HOOK" ]; then curl -fsS -X POST "$HOOK"; fi
+          if [ -n "$HOOK" ]; then curl -fsS -X POST "$HOOK"; else echo "sin hook configurado"; fi
