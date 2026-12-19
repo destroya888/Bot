@@ -1,156 +1,160 @@
 import path from 'node:path';
-import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import express from 'express';
-import helmet from 'helmet';
-import session from 'express-session';
+import { readdir } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Client, Collection, GatewayIntentBits, Partials } from 'discord.js';
 
-import { config } from '../config.js';
+const obligatorias = ['DISCORD_TOKEN', 'CLIENT_ID', 'SESSION_SECRET'];
+const faltan = obligatorias.filter((k) => !process.env[k]?.trim());
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const publicDir = path.resolve(here, '../../public');
-
-const cargarModulo = async (archivo, etiqueta) => {
-  try {
-    return await import(archivo);
-  } catch (error) {
-    console.warn(`[darkknes] ${etiqueta}: no se pudo cargar (${error.message})`);
-    return null;
-  }
-};
-
-const cargarRouter = async (archivo, etiqueta) => {
-  const mod = await cargarModulo(archivo, etiqueta);
-  if (!mod) return null;
-
-  const router =
-    mod.default ??
-    mod.router ??
-    Object.entries(mod).find(([k]) => /router|routes/i.test(k))?.[1] ??
-    Object.values(mod).find((v) => typeof v === 'function' && v.length >= 2) ??
-    Object.values(mod).find((v) => typeof v === 'function');
-
-  if (!router) {
-    console.warn(`[darkknes] ${etiqueta}: no exporta router. Exporta: ${Object.keys(mod).join(', ')}`);
-    return null;
-  }
-  return router;
-};
-
-const cargarGuard = async () => {
-  const mod = await cargarModulo('./middleware.js', 'middleware');
-  if (!mod) return { auth: (r, s, n) => n(), limitar: (r, s, n) => n() };
-
-  const auth =
-    mod.requireAuth ??
-    mod.requiereSesion ??
-    mod.requerirSesion ??
-    mod.requireSession ??
-    mod.estaAutenticado ??
-    mod.sesionRequerida ??
-    mod.default;
-
-  const limitar = mod.rateLimit ?? ((r, s, n) => n());
-
-  if (typeof auth !== 'function') {
-    console.warn(`[darkknes] middleware.js sin guard, /api queda abierto. Exporta: ${Object.keys(mod).join(', ')}`);
-    return { auth: (r, s, n) => n(), limitar };
-  }
-
-  return { auth, limitar };
-};
-
-export async function startServer(client) {
-  const app = express();
-
-  app.disable('x-powered-by');
-  app.set('trust proxy', 1);
-
-  app.use(helmet({ contentSecurityPolicy: false }));
-
-  app.get('/health', (req, res) => {
-    res.type('text/plain').send('ok');
-  });
-
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
-
-  fs.mkdirSync(config.uploadDir, { recursive: true });
-
-  app.use(
-    session({
-      name: 'darkknes.sid',
-      secret: config.sessionSecret,
-      resave: false,
-      saveUninitialized: false,
-      proxy: true,
-      cookie: {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: config.produccion,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      },
-    })
-  );
-
-  app.use((req, res, next) => {
-    req.client = client;
-    next();
-  });
-
-  app.use('/uploads', express.static(config.uploadDir, { maxAge: '7d', immutable: true }));
-  app.use(express.static(publicDir, { maxAge: '1h' }));
-
-  const { auth, limitar } = await cargarGuard();
-
-  const routerOauth = await cargarRouter('./oauth.js', 'oauth');
-  if (routerOauth) app.use('/auth', routerOauth);
-
-  const rutas = [
-    ['/api/guilds', './routes/guilds.js', 'guilds'],
-    ['/api/cards', './routes/cards.js', 'cards'],
-    ['/api/tickets', './routes/tickets.js', 'tickets'],
-    ['/api/moderation', './routes/moderation.js', 'moderation'],
-    ['/api/logs', './routes/logs.js', 'logs'],
-    ['/api/backup', './routes/backup.js', 'backup'],
-  ];
-
-  for (const [base, archivo, etiqueta] of rutas) {
-    const router = await cargarRouter(archivo, etiqueta);
-    if (router) app.use(base, limitar, auth, router);
-  }
-
-  app.use((req, res) => {
-    if (req.path.startsWith('/api/')) {
-      return res.status(404).json({ error: 'Ruta no encontrada' });
-    }
-    res.status(404).sendFile(path.join(publicDir, 'index.html'));
-  });
-
-  app.use((err, req, res, next) => {
-    console.error('[darkknes] error web:', err);
-    if (res.headersSent) return next(err);
-
-    let estado = err.status || 500;
-    if (err.name === 'MulterError') {
-      estado = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
-    }
-
-    const mensaje = estado >= 500 ? 'Error interno' : err.message || 'Peticion invalida';
-    res.status(estado).json({ error: mensaje });
-  });
-
-  return new Promise((resolve, reject) => {
-    const servidor = app.listen(config.port, '0.0.0.0', () => {
-      console.log(`[darkknes] web escuchando en el puerto ${config.port}`);
-      resolve(servidor);
-    });
-
-    servidor.on('error', (error) => {
-      console.error('[darkknes] no se pudo abrir el puerto:', error);
-      reject(error);
-    });
-  });
+if (faltan.length) {
+  console.error(`[darkknes] Faltan variables de entorno: ${faltan.join(', ')}`);
+  process.exit(1);
 }
 
-export default startServer;
+const { config } = await import('./config.js');
+const { startServer } = await import('./web/server.js');
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+export const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMessageReactions,
+    GatewayIntentBits.MessageContent,
+  ],
+  partials: [Partials.Channel, Partials.GuildMember, Partials.Message, Partials.Reaction],
+});
+
+client.commands = new Collection();
+
+const cargarEventos = async () => {
+  const dir = path.join(here, 'events');
+  let archivos = [];
+  try {
+    archivos = (await readdir(dir)).filter((f) => f.endsWith('.js'));
+  } catch {
+    console.warn('[darkknes] sin carpeta events');
+    return;
+  }
+
+  for (const archivo of archivos) {
+    try {
+      const mod = await import(pathToFileURL(path.join(dir, archivo)).href);
+      const nombre = path.basename(archivo, '.js');
+
+      const ejecutar =
+        mod[nombre] ??
+        mod.default?.[nombre] ??
+        mod.execute ??
+        mod.default?.execute ??
+        mod.run ??
+        mod.default?.run;
+
+      const unaVez = mod.once ?? mod.default?.once ?? false;
+
+      if (typeof ejecutar !== 'function') {
+        console.warn(`[darkknes] ${archivo} sin funcion ejecutable, se omite`);
+        continue;
+      }
+
+      const envoltorio = (...args) => {
+        Promise.resolve(ejecutar(client, ...args)).catch((error) =>
+          console.error(`[darkknes] error en el evento ${nombre}:`, error)
+        );
+      };
+
+      if (unaVez) client.once(nombre, envoltorio);
+      else client.on(nombre, envoltorio);
+
+      console.log(`[darkknes] evento cargado: ${nombre}`);
+    } catch (error) {
+      console.warn(`[darkknes] no se pudo cargar el evento ${archivo}: ${error.message}`);
+    }
+  }
+};
+
+const cargarComandos = async () => {
+  const dir = path.join(here, 'commands');
+  let archivos = [];
+  try {
+    archivos = (await readdir(dir)).filter((f) => f.endsWith('.js'));
+  } catch {
+    console.warn('[darkknes] sin carpeta commands');
+    return;
+  }
+
+  for (const archivo of archivos) {
+    try {
+      const mod = await import(pathToFileURL(path.join(dir, archivo)).href);
+
+      const candidatos = [];
+      const empujar = (valor) => {
+        if (!valor) return;
+        if (Array.isArray(valor)) candidatos.push(...valor);
+        else candidatos.push(valor);
+      };
+
+      empujar(mod.default);
+      empujar(mod.commands);
+      empujar(mod.command);
+      for (const [clave, valor] of Object.entries(mod)) {
+        if (['default', 'commands', 'command'].includes(clave)) continue;
+        if (valor && typeof valor === 'object' && valor.data) candidatos.push(valor);
+      }
+
+      for (const cmd of candidatos) {
+        const nombre = cmd?.data?.name;
+        const ejecutar = cmd?.execute ?? cmd?.run;
+        if (!nombre || typeof ejecutar !== 'function') {
+          console.warn(`[darkknes] ${archivo} comando incompleto, se omite`);
+          continue;
+        }
+        client.commands.set(nombre, { ...cmd, execute: ejecutar });
+      }
+    } catch (error) {
+      console.warn(`[darkknes] no se pudo cargar el comando ${archivo}: ${error.message}`);
+    }
+  }
+
+  console.log(`[darkknes] ${client.commands.size} comandos en memoria`);
+};
+
+client.on('error', (error) => console.error('[darkknes] error del cliente:', error));
+client.on('warn', (aviso) => console.warn('[darkknes] aviso:', aviso));
+
+process.on('unhandledRejection', (error) => {
+  console.error('[darkknes] promesa rechazada sin capturar:', error);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('[darkknes] excepcion no capturada:', error);
+});
+
+const cerrar = async (senal) => {
+  console.log(`[darkknes] cerrando por ${senal}`);
+  await client.destroy().catch(() => {});
+  process.exit(0);
+};
+
+process.on('SIGTERM', () => cerrar('SIGTERM'));
+process.on('SIGINT', () => cerrar('SIGINT'));
+
+await cargarEventos();
+await cargarComandos();
+
+try {
+  await startServer(client);
+} catch (error) {
+  console.error('[darkknes] no se pudo levantar la web:', error.message);
+  process.exit(1);
+}
+
+try {
+  await client.login(config.token);
+  console.log(`[darkknes] conectado como ${client.user?.tag}`);
+} catch (error) {
+  console.error('[darkknes] fallo el login de Discord:', error.message);
+  process.exit(1);
+}
