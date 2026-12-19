@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const requerido = (nombre) => {
@@ -17,8 +18,25 @@ const numero = (valor, porDefecto) => {
   return Number.isFinite(n) && n > 0 ? n : porDefecto;
 };
 
+const asegurarDir = (dir) => {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.accessSync(dir, fs.constants.W_OK);
+  return dir;
+};
+
+const resolverDataDir = () => {
+  const preferido = path.resolve(process.env.DATA_DIR?.trim() || './data');
+  try {
+    return asegurarDir(preferido);
+  } catch {
+    const alternativa = path.resolve('./data');
+    console.warn(`[darkknes] ${preferido} no escribible, usando ${alternativa}`);
+    return asegurarDir(alternativa);
+  }
+};
+
 const produccion = process.env.NODE_ENV === 'production';
-const dataDir = path.resolve(process.env.DATA_DIR?.trim() || './data');
+const dataDir = resolverDataDir();
 
 export const config = {
   produccion,
