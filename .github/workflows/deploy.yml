@@ -1,6 +1,13 @@
 name: deploy
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'package.json'
+      - 'package-lock.json'
   workflow_dispatch:
     inputs:
       registrar_comandos:
@@ -10,23 +17,59 @@ on:
       relanzar_fadehost:
         description: 'Disparar el hook de FadeHost'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-manual
-  cancel-in-progress: false
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   NODE_VERSION: '22'
 
 jobs:
-  tareas:
-    name: Tareas
+  verificar:
+    name: Verificar
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Comprobar secrets obligatorios
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+        run: |
+          estado=0
+          for nombre in DISCORD_TOKEN CLIENT_ID; do
+            eval "valor=\$$nombre"
+            if [ -z "${valor//[[:space:]]/}" ]; then
+              echo "::error::Falta el secret $nombre"
+              estado=1
+            fi
+          done
+          exit $estado
+
+      - run: npm ci
+
+      - name: Auditar dependencias de produccion
+        run: npm audit --omit=dev --audit-level=high
+
+  desplegar:
+    name: Desplegar
+    needs: verificar
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      !contains(github.event.head_commit.message, '[skip deploy]')
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +81,7 @@ jobs:
       - run: npm ci
 
       - name: Registrar comandos
-        if: ${{ inputs.registrar_comandos }}
+        if: github.event_name == 'push' || inputs.registrar_comandos == true
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
@@ -46,12 +89,15 @@ jobs:
         run: npm run deploy
 
       - name: Disparar deploy en FadeHost
-        if: ${{ inputs.relanzar_fadehost }}
+        if: github.event_name == 'push' || inputs.relanzar_fadehost == true
         env:
           HOOK: ${{ secrets.FADEHOST_DEPLOY_HOOK }}
         run: |
           if [ -z "$HOOK" ]; then
-            echo "::warning::Sin FADEHOST_DEPLOY_HOOK configurado"
-            exit 0
+            echo "::error::Sin FADEHOST_DEPLOY_HOOK, no se puede desplegar"
+            exit 1
           fi
-          curl -fsS -X POST --max-time 30 "$HOOK"
+          curl -fsS -X POST --max-time 30 \
+            -H 'Content-Type: application/json' \
+            -d '{"ref":"main","source":"github-actions"}' \
+            "$HOOK"
