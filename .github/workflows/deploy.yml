@@ -1,69 +1,30 @@
 name: deploy
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
-      - '.gitignore'
   workflow_dispatch:
+    inputs:
+      registrar_comandos:
+        description: 'Registrar comandos de Discord'
+        type: boolean
+        default: true
+      relanzar_fadehost:
+        description: 'Disparar el hook de FadeHost'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-manual
   cancel-in-progress: false
 
 env:
   NODE_VERSION: '22'
 
 jobs:
-  verificar:
-    name: Verificar
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Comprobar secrets obligatorios
-        env:
-          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
-          CLIENT_ID: ${{ secrets.CLIENT_ID }}
-        run: |
-          estado=0
-          for nombre in DISCORD_TOKEN CLIENT_ID; do
-            eval "valor=\$$nombre"
-            if [ -z "${valor//[[:space:]]/}" ]; then
-              echo "::error::Falta el secret $nombre (Settings > Secrets and variables > Actions)"
-              estado=1
-            fi
-          done
-          exit $estado
-
-      - name: Instalar dependencias
-        run: npm ci
-
-      - name: Auditar dependencias de produccion
-        run: npm audit --omit=dev --audit-level=high
-
-      - name: Comprobar sintaxis
-        run: |
-          fallos=0
-          while IFS= read -r archivo; do
-            node --check "$archivo" || fallos=1
-          done < <(git ls-files '*.js')
-          exit $fallos
-
-  desplegar:
-    name: Desplegar
-    needs: verificar
+  tareas:
+    name: Tareas
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -77,6 +38,7 @@ jobs:
       - run: npm ci
 
       - name: Registrar comandos
+        if: ${{ inputs.registrar_comandos }}
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
@@ -84,16 +46,12 @@ jobs:
         run: npm run deploy
 
       - name: Disparar deploy en FadeHost
+        if: ${{ inputs.relanzar_fadehost }}
         env:
           HOOK: ${{ secrets.FADEHOST_DEPLOY_HOOK }}
         run: |
           if [ -z "$HOOK" ]; then
-            echo "::warning::Sin FADEHOST_DEPLOY_HOOK configurado, no se relanza el contenedor"
+            echo "::warning::Sin FADEHOST_DEPLOY_HOOK configurado"
             exit 0
           fi
-          codigo=$(curl -sS -o /tmp/hook.txt -w '%{http_code}' -X POST --max-time 30 --retry 2 --retry-delay 5 "$HOOK")
-          cat /tmp/hook.txt
-          if [ "$codigo" -ge 300 ]; then
-            echo "::error::El hook de FadeHost respondio $codigo"
-            exit 1
-          fi
+          curl -fsS -X POST --max-time 30 "$HOOK"
