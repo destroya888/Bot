@@ -42,7 +42,7 @@ if (cuerpo.length === 0) {
 
 const duplicados = cuerpo.map((c) => c.name).filter((n, i, a) => a.indexOf(n) !== i);
 if (duplicados.length) {
-  console.error(`[darkknes] Nombres de comando duplicados: ${[...new Set(duplicados)].join(', ')}`);
+  console.error(`[darkknes] Nombres duplicados: ${[...new Set(duplicados)].join(', ')}`);
   process.exit(1);
 }
 
