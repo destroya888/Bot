@@ -10,42 +10,54 @@ import { config } from '../config.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, '../../public');
 
-const cargarRouter = async (archivo, etiqueta) => {
+const cargarModulo = async (archivo, etiqueta) => {
   try {
-    const mod = await import(archivo);
-    const router =
-      mod.default ??
-      mod.router ??
-      Object.values(mod).find((v) => typeof v === 'function' && v.length >= 2);
-    if (!router) {
-      console.warn(`[darkknes] ${etiqueta}: no exporta router, se omite`);
-      return null;
-    }
-    return router;
+    return await import(archivo);
   } catch (error) {
     console.warn(`[darkknes] ${etiqueta}: no se pudo cargar (${error.message})`);
     return null;
   }
 };
 
-const cargarGuard = async () => {
-  try {
-    const mod = await import('./middleware.js');
-    const guard =
-      mod.requiereSesion ??
-      mod.requerirSesion ??
-      mod.requireSession ??
-      mod.estaAutenticado ??
-      mod.sesionRequerida ??
-      mod.default;
-    if (typeof guard === 'function') return guard;
-    console.warn(
-      `[darkknes] middleware.js sin guard, /api queda abierto. Exporta: ${Object.keys(mod).join(', ')}`
-    );
-  } catch (error) {
-    console.warn(`[darkknes] middleware.js no se pudo cargar: ${error.message}`);
+const cargarRouter = async (archivo, etiqueta) => {
+  const mod = await cargarModulo(archivo, etiqueta);
+  if (!mod) return null;
+
+  const router =
+    mod.default ??
+    mod.router ??
+    Object.entries(mod).find(([k]) => /router|routes/i.test(k))?.[1] ??
+    Object.values(mod).find((v) => typeof v === 'function' && v.length >= 2) ??
+    Object.values(mod).find((v) => typeof v === 'function');
+
+  if (!router) {
+    console.warn(`[darkknes] ${etiqueta}: no exporta router. Exporta: ${Object.keys(mod).join(', ')}`);
+    return null;
   }
-  return (req, res, next) => next();
+  return router;
+};
+
+const cargarGuard = async () => {
+  const mod = await cargarModulo('./middleware.js', 'middleware');
+  if (!mod) return { auth: (r, s, n) => n(), limitar: (r, s, n) => n() };
+
+  const auth =
+    mod.requireAuth ??
+    mod.requiereSesion ??
+    mod.requerirSesion ??
+    mod.requireSession ??
+    mod.estaAutenticado ??
+    mod.sesionRequerida ??
+    mod.default;
+
+  const limitar = mod.rateLimit ?? ((r, s, n) => n());
+
+  if (typeof auth !== 'function') {
+    console.warn(`[darkknes] middleware.js sin guard, /api queda abierto. Exporta: ${Object.keys(mod).join(', ')}`);
+    return { auth: (r, s, n) => n(), limitar };
+  }
+
+  return { auth, limitar };
 };
 
 export async function startServer(client) {
@@ -89,7 +101,7 @@ export async function startServer(client) {
   app.use('/uploads', express.static(config.uploadDir, { maxAge: '7d', immutable: true }));
   app.use(express.static(publicDir, { maxAge: '1h' }));
 
-  const guard = await cargarGuard();
+  const { auth, limitar } = await cargarGuard();
 
   const routerOauth = await cargarRouter('./oauth.js', 'oauth');
   if (routerOauth) app.use('/auth', routerOauth);
@@ -105,7 +117,7 @@ export async function startServer(client) {
 
   for (const [base, archivo, etiqueta] of rutas) {
     const router = await cargarRouter(archivo, etiqueta);
-    if (router) app.use(base, guard, router);
+    if (router) app.use(base, limitar, auth, router);
   }
 
   app.use((req, res) => {
