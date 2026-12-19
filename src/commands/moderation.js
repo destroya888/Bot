@@ -1,165 +1,156 @@
-import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
-import { action, fail } from '../utils/embeds.js';
-import { guard } from '../utils/perms.js';
-import { log } from '../systems/logger.js';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import helmet from 'helmet';
+import session from 'express-session';
 
-const target = (ctx, args) => {
-  const user = ctx.mentions?.users?.first() || (args[0] ? { id: args[0].replace(/\D/g, '') } : null);
-  if (!user) return null;
-  return ctx.guild.members.cache.get(user.id) || user;
+import { config } from '../config.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const publicDir = path.resolve(here, '../../public');
+
+const cargarModulo = async (archivo, etiqueta) => {
+  try {
+    return await import(archivo);
+  } catch (error) {
+    console.warn(`[darkknes] ${etiqueta}: no se pudo cargar (${error.message})`);
+    return null;
+  }
 };
 
-const ban = {
-  name: 'ban',
-  aliases: ['banear', 'prohibido', 'prohibir', 'banearlo', 'bna', 'bn'],
-  kind: 'ban',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'ban', m => ctx.reply(m)))) return;
-    const t = target(ctx, args);
-    if (!t) return ctx.reply({ embeds: [fail('Menciona a alguien o pasa una ID.')] });
-    const reason = args.slice(1).join(' ') || 'Sin motivo';
-    await ctx.guild.bans.create(t.id, { reason: `por ${ctx.author?.tag ?? ctx.user.tag}: ${reason}` });
-    log(ctx.guild.id, 'ban', { actor: ctx.author ?? ctx.user, target: { id: t.id, tag: t.tag ?? t.user?.tag }, detail: reason });
-    await ctx.reply({ embeds: [action('ban', { t: `<@${t.id}>` }, `Motivo: ${reason}`)] });
-  },
-  data: new SlashCommandBuilder().setName('ban').setDescription('Banea a un usuario')
-    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addStringOption(o => o.setName('motivo').setDescription('Motivo'))
-    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+const cargarRouter = async (archivo, etiqueta) => {
+  const mod = await cargarModulo(archivo, etiqueta);
+  if (!mod) return null;
+
+  const router =
+    mod.default ??
+    mod.router ??
+    Object.entries(mod).find(([k]) => /router|routes/i.test(k))?.[1] ??
+    Object.values(mod).find((v) => typeof v === 'function' && v.length >= 2) ??
+    Object.values(mod).find((v) => typeof v === 'function');
+
+  if (!router) {
+    console.warn(`[darkknes] ${etiqueta}: no exporta router. Exporta: ${Object.keys(mod).join(', ')}`);
+    return null;
+  }
+  return router;
 };
 
-const tempban = {
-  name: 'tempban',
-  aliases: ['bantemp', 'bantemporal'],
-  kind: 'ban',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'ban', m => ctx.reply(m)))) return;
-    const t = target(ctx, args);
-    const mins = Number(args[1]) || 60;
-    if (!t) return ctx.reply({ embeds: [fail('Falta el usuario.'] });
-    await ctx.guild.bans.create(t.id, { reason: `tempban ${mins}m` });
-    setTimeout(() => ctx.guild.bans.remove(t.id).catch(() => {}), mins * 60000);
-    log(ctx.guild.id, 'ban.temp', { actor: ctx.author ?? ctx.user, target: { id: t.id, tag: t.tag }, detail: `${mins}m` });
-    await ctx.reply({ embeds: [action('ban', { t: `<@${t.id}>` }, `Duración: ${mins} min`)] });
-  },
-  data: new SlashCommandBuilder().setName('tempban').setDescription('Ban temporal')
-    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addIntegerOption(o => o.setName('minutos').setDescription('Minutos').setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+const cargarGuard = async () => {
+  const mod = await cargarModulo('./middleware.js', 'middleware');
+  if (!mod) return { auth: (r, s, n) => n(), limitar: (r, s, n) => n() };
+
+  const auth =
+    mod.requireAuth ??
+    mod.requiereSesion ??
+    mod.requerirSesion ??
+    mod.requireSession ??
+    mod.estaAutenticado ??
+    mod.sesionRequerida ??
+    mod.default;
+
+  const limitar = mod.rateLimit ?? ((r, s, n) => n());
+
+  if (typeof auth !== 'function') {
+    console.warn(`[darkknes] middleware.js sin guard, /api queda abierto. Exporta: ${Object.keys(mod).join(', ')}`);
+    return { auth: (r, s, n) => n(), limitar };
+  }
+
+  return { auth, limitar };
 };
 
-const unban = {
-  name: 'unban',
-  aliases: ['desbanear', 'desban', 'unbanear'],
-  kind: 'ban',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'ban', m => ctx.reply(m)))) return;
-    const id = (args[0] || '').replace(/\D/g, '');
-    if (!id) return ctx.reply({ embeds: [fail('Pasa una ID.')] });
-    await ctx.guild.bans.remove(id).catch(() => {});
-    log(ctx.guild.id, 'unban', { actor: ctx.author ?? ctx.user, target: { id } });
-    await ctx.reply({ embeds: [action('unlock', {}, `Desbaneado <@${id}>`)] });
-  },
-  data: new SlashCommandBuilder().setName('unban').setDescription('Desbanea por ID')
-    .addStringOption(o => o.setName('id').setDescription('ID').setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
-};
+export async function startServer(client) {
+  const app = express();
 
-const kick = {
-  name: 'kick',
-  aliases: ['expulsar', 'patada', 'hechar', 'echar'],
-  kind: 'kick',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'kick', m => ctx.reply(m)))) return;
-    const t = target(ctx, args);
-    if (!t) return ctx.reply({ embeds: [fail('Menciona a alguien.')] });
-    const reason = args.slice(1).join(' ') || 'Sin motivo';
-    await t.kick(reason);
-    log(ctx.guild.id, 'kick', { actor: ctx.author ?? ctx.user, target: { id: t.id, tag: t.user?.tag }, detail: reason });
-    await ctx.reply({ embeds: [action('kick', { t: `<@${t.id}>` }, reason)] });
-  },
-  data: new SlashCommandBuilder().setName('kick').setDescription('Expulsa a un usuario')
-    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.KickMembers),
-};
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
-const mute = {
-  name: 'mute',
-  aliases: ['silenciar', 'timeout', 'mutear', 'callar'],
-  kind: 'mute',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'mute', m => ctx.reply(m)))) return;
-    const t = target(ctx, args);
-    const mins = Math.min(Math.max(Number(args[1]) || 10, 1), 10080);
-    if (!t) return ctx.reply({ embeds: [fail('Menciona a alguien.')] });
-    await t.timeout(mins * 60000, args.slice(2).join(' ') || 'Mute');
-    log(ctx.guild.id, 'mute', { actor: ctx.author ?? ctx.user, target: { id: t.id, tag: t.user?.tag }, detail: `${mins}m` });
-    await ctx.reply({ embeds: [action('mute', { t: `<@${t.id}>` }, `Duración: ${mins} min`)] });
-  },
-  data: new SlashCommandBuilder().setName('mute').setDescription('Silencia temporalmente')
-    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addIntegerOption(o => o.setName('minutos').setDescription('Minutos').setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
-};
+  app.use(helmet({ contentSecurityPolicy: false }));
 
-const purge = {
-  name: 'purge',
-  aliases: ['limpiar', 'clear', 'purgar', 'borrar'],
-  kind: 'purge',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'purge', m => ctx.reply(m)))) return;
-    const n = Math.min(Math.max(Number(args[0]) || 10, 1), 100);
-    const deleted = await ctx.channel.bulkDelete(n, true);
-    log(ctx.guild.id, 'purge', { actor: ctx.author ?? ctx.user, detail: `${deleted.size} en #${ctx.channel.name}` });
-    const msg = await ctx.reply({ embeds: [action('purge', { n: deleted.size })] });
-    setTimeout(() => msg.delete().catch(() => {}), 4000);
-  },
-  data: new SlashCommandBuilder().setName('purge').setDescription('Borra mensajes')
-    .addIntegerOption(o => o.setName('cantidad').setDescription('1-100').setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
-};
+  app.get('/health', (req, res) => {
+    res.type('text/plain').send('ok');
+  });
 
-const lock = {
-  name: 'lock',
-  aliases: ['cerrar', 'bloquear', 'lockchannel'],
-  kind: 'lock',
-  async run(ctx) {
-    if (!(await guard(ctx, 'lock', m => ctx.reply(m)))) return;
-    await ctx.channel.permissionOverwrites.edit(ctx.guild.roles.everyone, { SendMessages: false });
-    log(ctx.guild.id, 'channel.lock', { actor: ctx.author ?? ctx.user, detail: ctx.channel.name });
-    await ctx.reply({ embeds: [action('lock')] });
-  },
-  data: new SlashCommandBuilder().setName('lock').setDescription('Cierra el canal')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
-};
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
-const unlock = {
-  name: 'unlock',
-  aliases: ['abrir', 'desbloquear', 'unlockchannel'],
-  kind: 'lock',
-  async run(ctx) {
-    if (!(await guard(ctx, 'lock', m => ctx.reply(m)))) return;
-    await ctx.channel.permissionOverwrites.edit(ctx.guild.roles.everyone, { SendMessages: null });
-    log(ctx.guild.id, 'channel.unlock', { actor: ctx.author ?? ctx.user, detail: ctx.channel.name });
-    await ctx.reply({ embeds: [action('unlock')] });
-  },
-  data: new SlashCommandBuilder().setName('unlock').setDescription('Abre el canal')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
-};
+  fs.mkdirSync(config.uploadDir, { recursive: true });
 
-const slowmode = {
-  name: 'slowmode',
-  aliases: ['slow', 'lento', 'modolento'],
-  kind: 'lock',
-  async run(ctx, args) {
-    if (!(await guard(ctx, 'lock', m => ctx.reply(m)))) return;
-    const s = Math.min(Math.max(Number(args[0]) || 0, 0), 21600);
-    await ctx.channel.setRateLimitPerUser(s);
-    await ctx.reply({ embeds: [action('ok', {}, `Slowmode: ${s}s`)] });
-  },
-  data: new SlashCommandBuilder().setName('slowmode').setDescription('Modo lento')
-    .addIntegerOption(o => o.setName('segundos').setDescription('0 para quitar').setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
-};
+  app.use(
+    session({
+      name: 'darkknes.sid',
+      secret: config.sessionSecret,
+      resave: false,
+      saveUninitialized: false,
+      proxy: true,
+      cookie: {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: config.produccion,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      },
+    })
+  );
 
-export default [ban, tempban, unban, kick, mute, purge, lock, unlock, slowmode];
+  app.use((req, res, next) => {
+    req.client = client;
+    next();
+  });
+
+  app.use('/uploads', express.static(config.uploadDir, { maxAge: '7d', immutable: true }));
+  app.use(express.static(publicDir, { maxAge: '1h' }));
+
+  const { auth, limitar } = await cargarGuard();
+
+  const routerOauth = await cargarRouter('./oauth.js', 'oauth');
+  if (routerOauth) app.use('/auth', routerOauth);
+
+  const rutas = [
+    ['/api/guilds', './routes/guilds.js', 'guilds'],
+    ['/api/cards', './routes/cards.js', 'cards'],
+    ['/api/tickets', './routes/tickets.js', 'tickets'],
+    ['/api/moderation', './routes/moderation.js', 'moderation'],
+    ['/api/logs', './routes/logs.js', 'logs'],
+    ['/api/backup', './routes/backup.js', 'backup'],
+  ];
+
+  for (const [base, archivo, etiqueta] of rutas) {
+    const router = await cargarRouter(archivo, etiqueta);
+    if (router) app.use(base, limitar, auth, router);
+  }
+
+  app.use((req, res) => {
+    if (req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'Ruta no encontrada' });
+    }
+    res.status(404).sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  app.use((err, req, res, next) => {
+    console.error('[darkknes] error web:', err);
+    if (res.headersSent) return next(err);
+
+    let estado = err.status || 500;
+    if (err.name === 'MulterError') {
+      estado = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    }
+
+    const mensaje = estado >= 500 ? 'Error interno' : err.message || 'Peticion invalida';
+    res.status(estado).json({ error: mensaje });
+  });
+
+  return new Promise((resolve, reject) => {
+    const servidor = app.listen(config.port, '0.0.0.0', () => {
+      console.log(`[darkknes] web escuchando en el puerto ${config.port}`);
+      resolve(servidor);
+    });
+
+    servidor.on('error', (error) => {
+      console.error('[darkknes] no se pudo abrir el puerto:', error);
+      reject(error);
+    });
+  });
+}
+
+export default startServer;
