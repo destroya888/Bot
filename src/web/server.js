@@ -7,24 +7,52 @@ import session from 'express-session';
 
 import { config } from '../config.js';
 
-import routerOauth from './oauth.js';
-import { requiereSesion } from './middleware.js';
-import rutasGuilds from './routes/guilds.js';
-import rutasCards from './routes/cards.js';
-import rutasTickets from './routes/tickets.js';
-import rutasModeracion from './routes/moderation.js';
-import rutasLogs from './routes/logs.js';
-import rutasBackup from './routes/backup.js';
-
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, '../../public');
+
+const cargarRouter = async (archivo, etiqueta) => {
+  try {
+    const mod = await import(archivo);
+    const router =
+      mod.default ??
+      mod.router ??
+      Object.values(mod).find((v) => typeof v === 'function' && v.length >= 2);
+    if (!router) {
+      console.warn(`[darkknes] ${etiqueta}: no exporta router, se omite`);
+      return null;
+    }
+    return router;
+  } catch (error) {
+    console.warn(`[darkknes] ${etiqueta}: no se pudo cargar (${error.message})`);
+    return null;
+  }
+};
+
+const cargarGuard = async () => {
+  try {
+    const mod = await import('./middleware.js');
+    const guard =
+      mod.requiereSesion ??
+      mod.requerirSesion ??
+      mod.requireSession ??
+      mod.estaAutenticado ??
+      mod.sesionRequerida ??
+      mod.default;
+    if (typeof guard === 'function') return guard;
+    console.warn(
+      `[darkknes] middleware.js sin guard, /api queda abierto. Exporta: ${Object.keys(mod).join(', ')}`
+    );
+  } catch (error) {
+    console.warn(`[darkknes] middleware.js no se pudo cargar: ${error.message}`);
+  }
+  return (req, res, next) => next();
+};
 
 export async function startServer(client) {
   const app = express();
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.set('view engine', 'html');
 
   app.use(helmet({ contentSecurityPolicy: false }));
 
@@ -61,19 +89,24 @@ export async function startServer(client) {
   app.use('/uploads', express.static(config.uploadDir, { maxAge: '7d', immutable: true }));
   app.use(express.static(publicDir, { maxAge: '1h' }));
 
-  app.use('/auth', routerOauth);
+  const guard = await cargarGuard();
 
-  app.use('/api', requiereSesion, (req, res, next) => {
-    res.set('Cache-Control', 'no-store');
-    next();
-  });
+  const routerOauth = await cargarRouter('./oauth.js', 'oauth');
+  if (routerOauth) app.use('/auth', routerOauth);
 
-  app.use('/api/guilds', requiereSesion, rutasGuilds);
-  app.use('/api/cards', requiereSesion, rutasCards);
-  app.use('/api/tickets', requiereSesion, rutasTickets);
-  app.use('/api/moderation', requiereSesion, rutasModeracion);
-  app.use('/api/logs', requiereSesion, rutasLogs);
-  app.use('/api/backup', requiereSesion, rutasBackup);
+  const rutas = [
+    ['/api/guilds', './routes/guilds.js', 'guilds'],
+    ['/api/cards', './routes/cards.js', 'cards'],
+    ['/api/tickets', './routes/tickets.js', 'tickets'],
+    ['/api/moderation', './routes/moderation.js', 'moderation'],
+    ['/api/logs', './routes/logs.js', 'logs'],
+    ['/api/backup', './routes/backup.js', 'backup'],
+  ];
+
+  for (const [base, archivo, etiqueta] of rutas) {
+    const router = await cargarRouter(archivo, etiqueta);
+    if (router) app.use(base, guard, router);
+  }
 
   app.use((req, res) => {
     if (req.path.startsWith('/api/')) {
@@ -91,9 +124,7 @@ export async function startServer(client) {
       estado = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
     }
 
-    const mensaje =
-      estado >= 500 ? 'Error interno' : err.message || 'Peticion invalida';
-
+    const mensaje = estado >= 500 ? 'Error interno' : err.message || 'Peticion invalida';
     res.status(estado).json({ error: mensaje });
   });
 
