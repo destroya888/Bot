@@ -5,10 +5,9 @@
   "type": "module",
   "engines": { "node": "22.x" },
   "scripts": {
-    "start": "node src/deploy-commands.js || echo 'registro de comandos fallido, arrancando igual'; node src/index.js",
+    "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "deploy": "node src/deploy-commands.js",
-    "check": "node --check src/index.js",
     "audit:prod": "npm audit --omit=dev --audit-level=high"
   },
   "dependencies": {
