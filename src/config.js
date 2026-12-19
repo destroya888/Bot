@@ -26,7 +26,9 @@ export const config = {
   clientId: requerido('CLIENT_ID'),
   clientSecret: process.env.CLIENT_SECRET?.trim() || null,
   publicUrl: (process.env.PUBLIC_URL?.trim() || 'http://localhost:3000').replace(/\/+$/, ''),
-  sessionSecret: process.env.SESSION_SECRET?.trim() || (produccion ? requerido('SESSION_SECRET') : 'darkknes-dev-secret'),
+  sessionSecret:
+    process.env.SESSION_SECRET?.trim() ||
+    (produccion ? requerido('SESSION_SECRET') : 'darkknes-dev-secret'),
   port: numero(process.env.PORT, 3000),
   dataDir,
   uploadDir: path.join(dataDir, 'uploads'),
