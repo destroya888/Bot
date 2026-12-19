@@ -16,7 +16,7 @@ const { startServer } = await import('./web/server.js');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-const cliente = new Client({
+export const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
@@ -27,10 +27,16 @@ const cliente = new Client({
   partials: [Partials.Channel, Partials.GuildMember, Partials.Message, Partials.Reaction],
 });
 
-cliente.commands = new Collection();
+client.commands = new Collection();
 
-const nombreEvento = (archivo, mod) =>
-  mod.name ?? mod.default?.name ?? path.basename(archivo, '.js');
+const buscarFuncion = (mod, nombreSugerido) =>
+  mod.execute ??
+  mod.default?.execute ??
+  mod.run ??
+  mod.default?.run ??
+  (nombreSugerido ? mod[nombreSugerido] : undefined) ??
+  (typeof mod.default === 'function' ? mod.default : undefined) ??
+  Object.values(mod).find((v) => typeof v === 'function');
 
 const cargarEventos = async () => {
   const dir = path.join(here, 'events');
@@ -45,23 +51,23 @@ const cargarEventos = async () => {
   for (const archivo of archivos) {
     try {
       const mod = await import(pathToFileURL(path.join(dir, archivo)).href);
-      const nombre = nombreEvento(archivo, mod);
-      const ejecutar = mod.execute ?? mod.default?.execute ?? mod.run ?? mod.default;
+      const nombre = mod.name ?? mod.default?.name ?? path.basename(archivo, '.js');
+      const ejecutar = buscarFuncion(mod, nombre);
       const unaVez = mod.once ?? mod.default?.once ?? false;
 
       if (typeof ejecutar !== 'function') {
-        console.warn(`[darkknes] ${archivo} sin funcion execute, se omite`);
+        console.warn(`[darkknes] ${archivo} sin funcion ejecutable, se omite`);
         continue;
       }
 
       const envoltorio = (...args) => {
-        Promise.resolve(ejecutar(...args, cliente)).catch((error) =>
+        Promise.resolve(ejecutar(...args, client)).catch((error) =>
           console.error(`[darkknes] error en el evento ${nombre}:`, error)
         );
       };
 
-      if (unaVez) cliente.once(nombre, envoltorio);
-      else cliente.on(nombre, envoltorio);
+      if (unaVez) client.once(nombre, envoltorio);
+      else client.on(nombre, envoltorio);
 
       console.log(`[darkknes] evento cargado: ${nombre}`);
     } catch (error) {
@@ -83,27 +89,41 @@ const cargarComandos = async () => {
   for (const archivo of archivos) {
     try {
       const mod = await import(pathToFileURL(path.join(dir, archivo)).href);
-      const lista = mod.default ?? mod.commands ?? mod.command;
-      if (!lista) continue;
 
-      for (const cmd of Array.isArray(lista) ? lista : [lista]) {
+      const candidatos = [];
+      const empujar = (valor) => {
+        if (!valor) return;
+        if (Array.isArray(valor)) candidatos.push(...valor);
+        else candidatos.push(valor);
+      };
+
+      empujar(mod.default);
+      empujar(mod.commands);
+      empujar(mod.command);
+      for (const [clave, valor] of Object.entries(mod)) {
+        if (['default', 'commands', 'command'].includes(clave)) continue;
+        if (valor && typeof valor === 'object' && valor.data) candidatos.push(valor);
+      }
+
+      for (const cmd of candidatos) {
         const nombre = cmd?.data?.name;
-        if (!nombre || typeof cmd.execute !== 'function') {
+        const ejecutar = cmd?.execute ?? cmd?.run;
+        if (!nombre || typeof ejecutar !== 'function') {
           console.warn(`[darkknes] ${archivo} comando incompleto, se omite`);
           continue;
         }
-        cliente.commands.set(nombre, cmd);
+        client.commands.set(nombre, { ...cmd, execute: ejecutar });
       }
     } catch (error) {
       console.warn(`[darkknes] no se pudo cargar el comando ${archivo}: ${error.message}`);
     }
   }
 
-  console.log(`[darkknes] ${cliente.commands.size} comandos en memoria`);
+  console.log(`[darkknes] ${client.commands.size} comandos en memoria`);
 };
 
-cliente.on('error', (error) => console.error('[darkknes] error del cliente:', error));
-cliente.on('warn', (aviso) => console.warn('[darkknes] aviso:', aviso));
+client.on('error', (error) => console.error('[darkknes] error del cliente:', error));
+client.on('warn', (aviso) => console.warn('[darkknes] aviso:', aviso));
 
 process.on('unhandledRejection', (error) => {
   console.error('[darkknes] promesa rechazada sin capturar:', error);
@@ -115,7 +135,7 @@ process.on('uncaughtException', (error) => {
 
 const cerrar = async (senal) => {
   console.log(`[darkknes] cerrando por ${senal}`);
-  await cliente.destroy().catch(() => {});
+  await client.destroy().catch(() => {});
   process.exit(0);
 };
 
@@ -126,15 +146,15 @@ await cargarEventos();
 await cargarComandos();
 
 try {
-  await startServer(cliente);
+  await startServer(client);
 } catch (error) {
   console.error('[darkknes] no se pudo levantar la web:', error.message);
   process.exit(1);
 }
 
 try {
-  await cliente.login(config.token);
-  console.log(`[darkknes] conectado como ${cliente.user?.tag}`);
+  await client.login(config.token);
+  console.log(`[darkknes] conectado como ${client.user?.tag}`);
 } catch (error) {
   console.error('[darkknes] fallo el login de Discord:', error.message);
   process.exit(1);
